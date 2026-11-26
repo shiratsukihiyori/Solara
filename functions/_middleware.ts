@@ -1,3 +1,5 @@
+import { guardMiddleware } from "./_guard";
+
 const PUBLIC_PATH_PATTERNS = [/^\/login(?:\/|$)/, /^\/api\/login(?:\/|$)/];
 const PUBLIC_FILE_EXTENSIONS = new Set([
   ".css",
@@ -84,4 +86,4 @@ async function i18nMiddleware(context: any) {
   return response;
 }
 
-export const onRequest = [authMiddleware, i18nMiddleware];
+export const onRequest = [guardMiddleware, authMiddleware, i18nMiddleware];
