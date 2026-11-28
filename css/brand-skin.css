@@ -1728,3 +1728,70 @@ body {
 .genre-item input {
     display: none !important;
 }
+
+/* ══════════════════════════════════════════════════════════
+   浅色（日和）可读性补丁：深色皮肤里写死的近白色文字在米色底上看不见。
+   只作用于 body:not(.dark-mode)，深色模式不受影响。
+   ══════════════════════════════════════════════════════════ */
+body:not(.dark-mode) .search-input {
+    color: #1d2a26 !important;
+}
+
+body:not(.dark-mode) .search-input::placeholder {
+    color: rgba(29, 42, 38, .58) !important;
+}
+
+body:not(.dark-mode) .source-select-btn {
+    color: #1d2a26 !important;
+    background: rgba(29, 42, 38, .06) !important;
+    border-color: rgba(29, 42, 38, .14) !important;
+}
+
+body:not(.dark-mode) .search-title {
+    color: #1d2a26 !important;
+}
+
+body:not(.dark-mode) .warning {
+    color: rgba(29, 42, 38, .58) !important;
+}
+
+body:not(.dark-mode) .now-playing__artist,
+body:not(.dark-mode) .current-song-artist,
+body:not(.dark-mode) .m-track-title__artist,
+body:not(.dark-mode) .search-result-artist,
+body:not(.dark-mode) .search-result-meta {
+    color: rgba(29, 42, 38, .62) !important;
+}
+
+body:not(.dark-mode) .current-song-title,
+body:not(.dark-mode) .m-track-title__name {
+    color: #1d2a26 !important;
+}
+
+body:not(.dark-mode) .progress-time {
+    color: rgba(29, 42, 38, .55) !important;
+}
+
+body:not(.dark-mode) .player-quality-btn,
+body:not(.dark-mode) .player-quality-btn span,
+body:not(.dark-mode) .mobile-quality-chip {
+    color: #1d2a26 !important;
+    background: rgba(29, 42, 38, .06) !important;
+    border-color: rgba(29, 42, 38, .14) !important;
+}
+
+body:not(.dark-mode) .action-btn {
+    color: rgba(29, 42, 38, .62) !important;
+}
+
+body:not(.dark-mode) .lyrics.empty .lyrics-content,
+body:not(.dark-mode) .lyrics .lyrics-placeholder,
+body:not(.dark-mode) .mobile-inline-lyrics__hint {
+    color: rgba(29, 42, 38, .48) !important;
+}
+
+body:not(.dark-mode) .lyrics.empty[data-placeholder="default"] .lyrics-scroll::before,
+body:not(.dark-mode) .lyrics.empty[data-placeholder="message"] .lyrics-scroll::before {
+    color: rgba(29, 42, 38, .5) !important;
+    opacity: 1 !important;
+}
