@@ -1795,3 +1795,43 @@ body:not(.dark-mode) .lyrics.empty[data-placeholder="message"] .lyrics-scroll::b
     color: rgba(29, 42, 38, .5) !important;
     opacity: 1 !important;
 }
+
+/* ---- 浅色（日和）移动端顶栏/底栏/传输控件可读性补丁 · 20261128c ---- */
+body:not(.dark-mode) .transport-button {
+    color: rgba(29, 42, 38, .62) !important;
+}
+
+body:not(.dark-mode) .theme-toggle-button {
+    background: #ffffff !important;
+    border: 1px solid rgba(29, 42, 38, .14) !important;
+    box-shadow: 0 6px 18px rgba(29, 42, 38, .16) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+body:not(.dark-mode) .theme-toggle-button i { color: #0e8a72 !important; text-shadow: none !important; }
+body:not(.dark-mode) .theme-toggle-button .theme-icon--sun { color: #c8800a !important; }
+body:not(.dark-mode) .theme-toggle-button .theme-icon--moon { color: #5b52c9 !important; }
+
+@media (max-width: 820px) {
+    body:not(.dark-mode) .mobile-toolbar__title {
+        color: #23302c !important;
+    }
+
+    body:not(.dark-mode) .mobile-toolbar__button {
+        color: #23302c !important;
+        background: rgba(255, 255, 255, .72) !important;
+        border: 1px solid rgba(29, 42, 38, .12) !important;
+    }
+
+    body:not(.dark-mode) .m-nav {
+        background: rgba(255, 255, 255, .88) !important;
+        border-top: 1px solid rgba(29, 42, 38, .10) !important;
+        backdrop-filter: blur(24px) saturate(180%) !important;
+        -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+    }
+
+    body:not(.dark-mode) .m-nav button { color: rgba(29, 42, 38, .52) !important; }
+    body:not(.dark-mode) .m-nav button.is-active { color: #14765f !important; }
+}
+
