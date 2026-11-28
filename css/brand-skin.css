@@ -961,6 +961,12 @@ body:not(.dark-mode) .header h1 {
         box-sizing: border-box;
     }
 
+    /* 容器高度按视觉视口扣掉 body 上下内边距，避免底边被切掉 12px */
+    body.mobile-view .container {
+        min-height: calc(var(--mobile-vh, 100dvh) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
+        max-height: calc(var(--mobile-vh, 100dvh) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
+    }
+
     body.has-m-nav .controls {
         margin-bottom: 0 !important;
     }
