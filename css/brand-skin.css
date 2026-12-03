@@ -1875,3 +1875,68 @@ body:not(.dark-mode) .site-footer-link {
         padding: 5px 12px;
     }
 }
+
+/* 吊绳式深浅色开关（cord knob）—— 通用样式，与 www.hiyori.xx.kg 首页同一套
+ * 位置可用变量覆盖：--hy-cord-top / --hy-cord-left / --hy-cord-left-mobile / --hy-cord-size
+ */
+.hy-cord {
+  position: fixed;
+  top: var(--hy-cord-top, 0px);
+  left: var(--hy-cord-left, max(24px, calc(50% - 527px)));
+  width: 0; height: 0; z-index: 60; pointer-events: none;
+}
+.hy-cord svg { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; }
+.hy-cord path {
+  fill: none; stroke: rgba(247, 242, 231, 0.44); stroke-width: 1.2px;
+  stroke-linecap: round; stroke-linejoin: round;
+  filter: drop-shadow(0 0 2px rgba(6, 12, 10, 0.3));
+}
+.hy-cord path.hy-cord__glow { stroke: rgba(247, 242, 231, 0.09); stroke-width: 3.6px; filter: blur(1.2px); }
+.hy-cord__knob {
+  position: absolute; left: -13px; top: -13px;
+  width: var(--hy-cord-size, 26px); height: var(--hy-cord-size, 26px); padding: 0;
+  display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: rgba(247, 242, 231, 0.93); color: #24413e; font-size: 13px; line-height: 1;
+  box-shadow: 0 3px 10px rgba(6, 12, 10, 0.38); cursor: grab; pointer-events: auto; touch-action: none;
+  opacity: 0.82; transition: opacity 0.2s ease, border-radius 0.3s ease, background 0.3s ease, color 0.3s ease;
+  will-change: transform;
+}
+.hy-cord__knob:hover, .hy-cord__knob:focus-visible, .hy-cord__knob.is-held { opacity: 1; }
+.hy-cord__knob:focus-visible { outline: 2px solid rgba(242, 191, 85, 0.85); outline-offset: 2px; }
+.hy-cord__knob.is-held { cursor: grabbing; border-radius: 9px; }
+.hy-cord__knob.is-startled { box-shadow: 0 0 0 3px rgba(247, 242, 231, 0.13), 0 3px 10px rgba(6, 12, 10, 0.28); }
+.hy-cord__knob.is-dizzy::after {
+  content: '✻'; position: absolute; top: -8px; right: -8px;
+  font-size: 11px; line-height: 1; color: rgba(247, 242, 231, 0.9);
+  text-shadow: 0 0 6px rgba(6, 12, 10, 0.5);
+  animation: hyCordDizzy 0.55s linear infinite;
+}
+@keyframes hyCordDizzy { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.hy-cord__knob i { pointer-events: none; }
+
+/* 浅色主题下绳子和扣子换成墨绿系（按扣上的 is-light 判定，与站点主题机制无关） */
+.hy-cord:has(.hy-cord__knob.is-light) path { stroke: rgba(30, 92, 79, 0.34); filter: none; }
+.hy-cord:has(.hy-cord__knob.is-light) path.hy-cord__glow { stroke: rgba(30, 92, 79, 0.07); filter: blur(1.2px); }
+.hy-cord:has(.hy-cord__knob.is-light) .hy-cord__knob { background: #fffdf9; color: #1e5c4f; box-shadow: 0 3px 10px rgba(16, 21, 47, 0.2); }
+.hy-cord:has(.hy-cord__knob.is-light) .hy-cord__knob.is-startled { box-shadow: 0 0 0 3px rgba(30, 92, 79, 0.1), 0 3px 10px rgba(16, 21, 47, 0.16); }
+.hy-cord:has(.hy-cord__knob.is-light) .hy-cord__knob.is-dizzy::after { color: rgba(30, 92, 79, 0.9); text-shadow: none; }
+
+/* 两套自带图标：<span class="hy-cord__ico hy-cord__ico--sun"> / --moon */
+.hy-cord__knob .hy-cord__ico { display: none; }
+.hy-cord__knob.is-dark .hy-cord__ico--sun { display: block; }
+.hy-cord__knob.is-light .hy-cord__ico--moon { display: block; }
+
+body.cord-dragging, body.cord-dragging * { -webkit-user-select: none; user-select: none; }
+
+@media (max-width: 720px) {
+  .hy-cord { left: var(--hy-cord-left-mobile, 24px); }
+  .hy-cord__knob { width: calc(var(--hy-cord-size, 26px) - 2px); height: calc(var(--hy-cord-size, 26px) - 2px); left: -12px; top: -12px; font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hy-cord__knob { transition: none; }
+}
+
+/* ---- Solara 站位与旧按钮隐藏（吊绳锚定 .container，宽屏由脚本算 left） ---- */
+:root { --hy-cord-left: max(24px, calc(50% - 632px)); --hy-cord-left-mobile: 92px; }
+body:has(.hy-cord) #themeToggleButton { display: none !important; }
+body:has(.hy-cord) #openSettingsBtn { right: 26px; }

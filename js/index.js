@@ -3971,6 +3971,10 @@ function setupInteractions() {
     const initialIsDark = savedTheme ? savedTheme === "dark" : prefersDark;
     applyTheme(initialIsDark);
 
+    /* 供吊绳开关（js/cord-theme.js）复用同一套主题应用逻辑 */
+    window.__hyThemeApply = function (isDark) { applyTheme(!!isDark); };
+    window.__hyThemeCurrent = function () { return document.body.classList.contains("dark-mode"); };
+
     dom.themeToggleButton.addEventListener("click", () => {
         const isDark = !document.body.classList.contains("dark-mode");
         applyTheme(isDark);
