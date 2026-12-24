@@ -317,6 +317,11 @@ function parseYouTubeItem(it: any): any | null {
       .filter(Boolean)
       .join(" • ");
     let parts = subText.split("•").map((s: string) => s.trim()).filter(Boolean);
+    // 音乐搜索页也可能夹带播客等非歌曲条目；按接口给出的媒体类型排除。
+    const musicType = String(
+      it.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType || ""
+    );
+    if (musicType && !["MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC"].includes(musicType)) return null;
 
     let duration = "";
     const fixedText =
@@ -421,43 +426,152 @@ function collectWebRenderers(node: any, out: any[], depth = 0): void {
   }
 }
 
-async function youtubeSearch(
+// 搜索结果页面是服务端嵌入的初始数据，只做 JSON 解码，不执行页面脚本。
+function decodeJsSingleQuoted(text: string, quote: number): string {
+  if (text[quote] !== "'") throw new Error("invalid quoted payload");
+  let out = "";
+  const simple: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+  for (let i = quote + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'") return out;
+    if (ch !== "\\") { out += ch; continue; }
+    const esc = text[++i];
+    if (esc === "x") {
+      const hex = text.slice(i + 1, i + 3);
+      if (!/^[0-9a-f]{2}$/i.test(hex)) throw new Error("invalid hex escape");
+      out += String.fromCharCode(parseInt(hex, 16));
+      i += 2;
+    } else if (esc === "u") {
+      if (text[i + 1] === "{") {
+        const end = text.indexOf("}", i + 2);
+        const hex = text.slice(i + 2, end);
+        if (end < 0 || !/^[0-9a-f]{1,6}$/i.test(hex)) throw new Error("invalid unicode escape");
+        out += String.fromCodePoint(parseInt(hex, 16));
+        i = end;
+      } else {
+        const hex = text.slice(i + 1, i + 5);
+        if (!/^[0-9a-f]{4}$/i.test(hex)) throw new Error("invalid unicode escape");
+        out += String.fromCharCode(parseInt(hex, 16));
+        i += 4;
+      }
+    } else if (esc === "\r" || esc === "\n") {
+      if (esc === "\r" && text[i + 1] === "\n") i++;
+    } else if (esc !== undefined) {
+      out += simple[esc] ?? esc;
+    }
+  }
+  throw new Error("unterminated string");
+}
+
+// YouTube Music 把各路由的初始数据分批压入 initialData；只取 path 为 /search 的那批。
+export function parseMusicSearchPayloads(html: string): any[] {
+  const payloads: any[] = [];
+  const pushes = html.matchAll(/initialData\.push\(\{\s*path:\s*'/g);
+  for (const match of pushes) {
+    try {
+      const path = decodeJsSingleQuoted(html, (match.index || 0) + match[0].length - 1);
+      if (path !== "/search") continue;
+      const at = (match.index || 0) + match[0].length;
+      const field = /\bdata:\s*'/.exec(html.slice(at));
+      if (!field) continue;
+      const quote = at + field.index + field[0].length - 1;
+      payloads.push(JSON.parse(decodeJsSingleQuoted(html, quote)));
+    } catch {
+      // 单个批次格式变化不应阻断其他批次或 WEB 回退。
+    }
+  }
+  return payloads;
+}
+
+function collectSearchItems(renderers: any[], parse: (item: any) => any | null): any[] {
+  const seen = new Set<string>();
+  const items: any[] = [];
+  for (const it of renderers) {
+    const song = parse(it);
+    if (!song || seen.has(song.id)) continue;
+    seen.add(song.id);
+    items.push(song);
+  }
+  return items;
+}
+
+export function parseYoutubeMusicSearchHtml(html: string): any[] {
+  const renderers: any[] = [];
+  for (const payload of parseMusicSearchPayloads(html)) collectMusicRenderers(payload, renderers);
+  return collectSearchItems(renderers, parseYouTubeItem);
+}
+
+function extractAssignedJson(html: string, marker: string): any {
+  const at = html.indexOf(marker);
+  if (at < 0) throw new Error("initial data not found");
+  let i = at + marker.length;
+  while (/\s/.test(html[i] || "")) i++;
+  if (html[i] !== "{") throw new Error("initial data is not an object");
+  const start = i;
+  let depth = 0;
+  let quoted = false;
+  for (; i < html.length; i++) {
+    const ch = html[i];
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return JSON.parse(html.slice(start, i + 1));
+  }
+  throw new Error("unterminated initial data");
+}
+
+export function parseWebSearchHtml(html: string): any[] {
+  const data = extractAssignedJson(html, "var ytInitialData = ");
+  const renderers: any[] = [];
+  collectWebRenderers(data, renderers);
+  return collectSearchItems(renderers, parseWebVideoItem);
+}
+
+export async function youtubeSearch(
   q: string,
   count: number,
   _continuation?: string
 ): Promise<{ items: any[]; continuation: string }> {
-  for (const host of ["https://music.youtube.com", "https://www.youtube.com"]) {
+  // 边缘出口访问 InnerTube POST 会被 Google 的 Sorry 页面拦截；页面 GET 仍可达。
+  // 优先取 YouTube Music（歌曲元数据更完整）；静态壳或结构变化时回退到网页搜索结果。
+  const sources = [
+    {
+      // 与页面当前返回的 Songs 分类一致，避免先出现播客和有声音频书。
+      url: `https://music.youtube.com/search?q=${encodeURIComponent(q)}&sp=EgWKAQIIAWoSEBAQAxAJEAQQBRAKEBUQERAO`,
+      referer: "https://music.youtube.com/",
+      timeout: 9000,
+      parse: parseYoutubeMusicSearchHtml,
+    },
+    {
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+      referer: "https://www.youtube.com/",
+      timeout: 18000,
+      parse: parseWebSearchHtml,
+    },
+  ];
+  for (const source of sources) {
     try {
-      const res = await fetchWithTimeout(`${host}/youtubei/v1/search?prettyPrint=false`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": BROWSER_UA,
-          "x-youtube-client-name": host.includes("music") ? "67" : "1",
-          "x-youtube-client-version": YTM_CLIENT_VERSION,
-          origin: host,
-          referer: `${host}/`,
+      const res = await fetchWithTimeout(
+        source.url,
+        {
+          headers: {
+            "user-agent": BROWSER_UA,
+            accept: "text/html,application/xhtml+xml",
+            "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+            referer: source.referer,
+          },
         },
-        body: JSON.stringify({
-          context: { client: { clientName: "WEB_REMIX", clientVersion: YTM_CLIENT_VERSION, hl: "zh-CN", gl: "JP" } },
-          query: q,
-        }),
-      });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const renderers: any[] = [];
-      collectMusicRenderers(data, renderers);
-      const seen = new Set<string>();
-      const items: any[] = [];
-      for (const it of renderers) {
-        const song = parseYouTubeItem(it);
-        if (!song || seen.has(song.id)) continue;
-        seen.add(song.id);
-        items.push(song);
-      }
-      if (items.length > 0) return { items: items.slice(0, count), continuation: "" };
-    } catch {
-      // 下一个入口
+        source.timeout
+      );
+      if (!res.ok) { console.error("[youtube search] page", res.status); continue; }
+      const items = source.parse(await res.text());
+      if (items.length) return { items: items.slice(0, count), continuation: "" };
+    } catch (error) {
+      console.error("[youtube search] fallback", String(error));
     }
   }
   return { items: [], continuation: "" };
