@@ -299,6 +299,10 @@
                 <div class="cover-area main-content">
                     <div class="app-now__head">
                         <span class="app-now__eyebrow">NOW PLAYING</span>
+                        <button class="desktop-lyrics-toggle" id="desktopLyricsToggle" type="button" aria-controls="mobileInlineLyrics" aria-pressed="false" aria-label="显示歌词" title="显示歌词" disabled>
+                            <i class="fas fa-align-left" aria-hidden="true"></i>
+                            <span>歌词</span>
+                        </button>
                         <button class="mobile-quality-chip app-quality-badge" id="mobileQualityToggle" type="button" aria-haspopup="menu" aria-expanded="false">
                             <span id="mobileQualityLabel">极高音质</span>
                             <i class="fas fa-chevron-down" aria-hidden="true"></i>
@@ -367,7 +371,7 @@
                     <div class="mobile-inline-lyrics" id="mobileInlineLyrics" aria-hidden="true">
                         <div class="mobile-inline-lyrics__hint">
                             <i class="fas fa-arrow-left"></i>
-                            轻触返回封面
+                            轻触 / 点击返回封面
                         </div>
                         <div class="mobile-inline-lyrics__scroll" id="mobileInlineLyricsScroll">
                             <div class="mobile-inline-lyrics__content" id="mobileInlineLyricsContent"></div>

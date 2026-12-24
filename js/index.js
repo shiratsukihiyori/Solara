@@ -18,6 +18,7 @@ const dom = {
     loadOnlineBtn: document.getElementById("loadOnlineBtn"),
     showPlaylistBtn: document.getElementById("showPlaylistBtn"),
     showLyricsBtn: document.getElementById("showLyricsBtn"),
+    desktopLyricsToggle: document.getElementById("desktopLyricsToggle"),
     searchInput: document.getElementById("searchInput"),
     searchBtn: document.getElementById("searchBtn"),
     sourceSelectButton: document.getElementById("sourceSelectButton"),
@@ -632,13 +633,31 @@ function updateMobileInlineLyricsAria(isOpen) {
     dom.mobileInlineLyrics.setAttribute("aria-hidden", isOpen ? "false" : "true");
 }
 
+function supportsInlineLyrics() {
+    return Boolean(document.body && dom.mobileInlineLyrics && (isMobileView || document.body.classList.contains("solara-atelier")));
+}
+
+function updateDesktopLyricsToggle() {
+    if (!dom.desktopLyricsToggle) {
+        return;
+    }
+    const isOpen = Boolean(state.isMobileInlineLyricsOpen);
+    const canOpen = Boolean(state.currentSong) && hasInlineLyricsContent();
+    const label = isOpen ? "隐藏歌词，返回封面" : "显示歌词";
+    dom.desktopLyricsToggle.disabled = !canOpen;
+    dom.desktopLyricsToggle.setAttribute("aria-pressed", String(isOpen));
+    dom.desktopLyricsToggle.setAttribute("aria-label", label);
+    dom.desktopLyricsToggle.title = label;
+}
+
 function setMobileInlineLyricsOpen(isOpen) {
-    if (!isMobileView || !document.body || !dom.mobileInlineLyrics) {
+    if (!supportsInlineLyrics()) {
         return;
     }
     state.isMobileInlineLyricsOpen = Boolean(isOpen);
     document.body.classList.toggle("mobile-inline-lyrics-open", Boolean(isOpen));
     updateMobileInlineLyricsAria(Boolean(isOpen));
+    updateDesktopLyricsToggle();
 }
 
 function hasInlineLyricsContent() {
@@ -646,11 +665,12 @@ function hasInlineLyricsContent() {
     if (!content) {
         return false;
     }
-    return content.textContent.trim().length > 0;
+    // Messages such as "暂无歌词" are not playable lyric lines.
+    return Boolean(content.querySelector("div[data-index]"));
 }
 
 function canOpenMobileInlineLyrics() {
-    if (!isMobileView || !document.body) {
+    if (!supportsInlineLyrics()) {
         return false;
     }
     const hasSong = Boolean(state.currentSong);
@@ -658,12 +678,13 @@ function canOpenMobileInlineLyrics() {
 }
 
 function closeMobileInlineLyrics(options = {}) {
-    if (!isMobileView || !document.body) {
+    if (!supportsInlineLyrics()) {
         return false;
     }
     if (!document.body.classList.contains("mobile-inline-lyrics-open")) {
         updateMobileInlineLyricsAria(false);
         state.isMobileInlineLyricsOpen = false;
+        updateDesktopLyricsToggle();
         return false;
     }
     setMobileInlineLyricsOpen(false);
@@ -674,7 +695,7 @@ function closeMobileInlineLyrics(options = {}) {
 }
 
 function openMobileInlineLyrics() {
-    if (!isMobileView || !document.body) {
+    if (!supportsInlineLyrics()) {
         return false;
     }
     if (!canOpenMobileInlineLyrics()) {
@@ -695,7 +716,7 @@ function openMobileInlineLyrics() {
 }
 
 function toggleMobileInlineLyrics() {
-    if (!isMobileView || !document.body) {
+    if (!supportsInlineLyrics()) {
         return;
     }
     if (document.body.classList.contains("mobile-inline-lyrics-open")) {
@@ -4031,20 +4052,32 @@ function setupInteractions() {
     }
     dom.playerQualityMenu.addEventListener("click", handlePlayerQualitySelection);
 
-    if (isMobileView && dom.albumCover) {
+    if (dom.albumCover) {
         dom.albumCover.addEventListener("click", () => {
             toggleMobileInlineLyrics();
         });
     }
 
-    if (isMobileView && dom.mobileInlineLyrics) {
+    if (dom.mobileInlineLyrics) {
         dom.mobileInlineLyrics.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
             if (!state.isMobileInlineLyricsOpen) {
                 return;
             }
+            // On desktop the sheet has a scrollable transcript; only its return hint dismisses it.
+            if (!isMobileView && !event.target.closest(".mobile-inline-lyrics__hint")) {
+                return;
+            }
             closeMobileInlineLyrics();
+        });
+    }
+
+    if (dom.desktopLyricsToggle) {
+        dom.desktopLyricsToggle.addEventListener("click", () => {
+            if (!isMobileView && supportsInlineLyrics()) {
+                toggleMobileInlineLyrics();
+            }
         });
     }
 
@@ -7178,15 +7211,14 @@ function setLyricsContentHtml(html) {
     if (dom.mobileInlineLyricsContent) {
         dom.mobileInlineLyricsContent.innerHTML = html;
     }
+    updateDesktopLyricsToggle();
 }
 
 function clearLyricsContent() {
     setLyricsContentHtml("");
     state.lyricsData = [];
     state.currentLyricLine = -1;
-    if (isMobileView) {
-        closeMobileInlineLyrics({ force: true });
-    }
+    closeMobileInlineLyrics({ force: true });
 }
 
 function clearLyricsIfLibraryEmpty() {
