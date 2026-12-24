@@ -4230,7 +4230,11 @@ function setupInteractions() {
     // 修复：点击搜索区域外部时隐藏搜索结果
     document.addEventListener("click", (e) => {
         const searchArea = document.querySelector(".search-area");
-        if (searchArea && !searchArea.contains(e.target) && state.isSearchMode) {
+        // Desktop keeps the listening library open while the listener uses the player or header.
+        // Mobile keeps its original focus/overlay dismissal semantics.
+        const desktopPlayerSurface = !isMobileView && e.target instanceof Element
+            && e.target.closest(".controls, aside.app-now, #playlistPopup, .app-nav, .modal-overlay, .hy-cord, .app-footer");
+        if (searchArea && !searchArea.contains(e.target) && state.isSearchMode && !desktopPlayerSurface) {
             debugLog("点击搜索区域外部，隐藏搜索结果");
             hideSearchResults();
         }
@@ -4640,8 +4644,16 @@ function createSearchResultItem(song, index) {
     let coverSrc = "";
     if (song.source === "youtube" && song.id) {
         coverSrc = `/api/music?type=img&u=${encodeURIComponent(`https://i.ytimg.com/vi/${song.id}/mqdefault.jpg`)}`;
+    } else if (song.source === "kuwo") {
+        const coverPath = String(song.cover_path || song.pic_id || "").trim();
+        if (coverPath) {
+            const sourceUrl = /^https?:\/\//i.test(coverPath)
+                ? coverPath
+                : `https://img1.kuwo.cn/star/albumcover/${coverPath.replace(/^\/+/, "")}`;
+            coverSrc = `/api/music?type=img&u=${encodeURIComponent(sourceUrl)}`;
+        }
     } else if (typeof song.pic_id === "string" && /^https?:/i.test(song.pic_id)) {
-        coverSrc = song.pic_id;
+        coverSrc = `/api/music?type=img&u=${encodeURIComponent(song.pic_id)}`;
     }
     if (coverSrc) {
         const coverImg = document.createElement("img");
@@ -5013,7 +5025,7 @@ function displaySearchResults(newItems, options = {}) {
     const itemsToAppend = Array.isArray(newItems) ? newItems : [];
 
     if (itemsToAppend.length === 0 && state.renderedSearchCount === 0 && totalCount === 0) {
-        container.innerHTML = "<div style=\"text-align: center; color: var(--text-secondary-color); padding: 20px;\">未找到相关歌曲</div>";
+        container.innerHTML = '<div class="search-no-results search-state-message"><b>未找到相關歌曲</b><span>換個關鍵詞，或試試其他音源。</span></div>';
         state.renderedSearchCount = 0;
         debugLog("显示搜索结果: 0 个结果, 无可用数据");
         return;
@@ -5143,9 +5155,7 @@ async function playSearchResult(index) {
     if (!song) return;
 
     try {
-        // 立即隐藏搜索结果，显示播放界面
-        hideSearchResults();
-        dom.searchInput.value = "";
+        // 保留本次搜索结果与关键词，方便连续挑歌；移动端只收起搜索层。
         if (isMobileView) {
             closeMobileSearch();
         }
@@ -5172,6 +5182,9 @@ async function playSearchResult(index) {
         // 播放歌曲
         await playSong(song);
         updatePlayModeUI();
+        document.querySelectorAll(".search-result-item.is-playing").forEach(item => item.classList.remove("is-playing"));
+        const playingItem = dom.searchResultsList?.querySelector(`.search-result-item[data-index="${index}"]`);
+        if (playingItem) playingItem.classList.add("is-playing");
 
         showNotification(`正在播放: ${song.name}`);
 
@@ -5500,7 +5513,10 @@ function renderPlaylist() {
         const songKey = getSongKey(song) || `playlist-${index}`;
         return `
         <div class="playlist-item" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
-            ${song.name} - ${artistValue}
+            <div class="track-copy">
+                <div class="track-title">${song.name}</div>
+                <div class="track-artist">${artistValue}</div>
+            </div>
             <button class="playlist-item-favorite favorite-toggle" type="button" data-playlist-action="favorite" data-index="${index}" data-favorite-key="${songKey}" title="收藏" aria-label="收藏">
                 <i class="fa-regular fa-heart"></i>
             </button>
@@ -5770,7 +5786,10 @@ function renderFavorites() {
         const songKey = getSongKey(song) || `favorite-${index}`;
         return `
         <div class="playlist-item${isCurrent ? " current" : ""}" data-index="${index}" role="button" tabindex="0" aria-label="播放 ${song.name}" data-favorite-key="${songKey}">
-            ${song.name} - ${artistValue}
+            <div class="track-copy">
+                <div class="track-title">${song.name}</div>
+                <div class="track-artist">${artistValue}</div>
+            </div>
             <button class="favorite-item-action favorite-item-action--add" type="button" data-favorite-action="add" data-index="${index}" title="添加到播放列表" aria-label="添加到播放列表">
                 <i class="fas fa-plus"></i>
             </button>
@@ -7805,7 +7824,7 @@ function enhanceMobilePlayer() {
             { key: "search", icon: "fa-magnifying-glass", label: "搜索", run: () => document.getElementById("mobileSearchToggle")?.click() },
             { key: "radar", icon: "fa-satellite-dish", label: "雷达", run: () => document.getElementById("loadOnlineBtn")?.click() },
             { key: "play", icon: "fa-compact-disc", label: "播放", run: () => document.getElementById("mobileSearchClose")?.click() },
-            { key: "fav", icon: "fa-heart", label: "收藏", run: () => document.getElementById("favoritesTab")?.click() },
+            { key: "fav", icon: "fa-heart", label: "收藏", run: () => { document.getElementById("favoritesTab")?.click(); const mobileBridge = window.SolaraHiyoriRemixMobileBridge; if (mobileBridge?.handlers?.openPanel) mobileBridge.handlers.openPanel("favorites"); } },
             { key: "settings", icon: "fa-gear", label: "设置", run: () => document.getElementById("openSettingsBtn")?.click() },
         ];
         items.forEach((it) => {
@@ -7822,14 +7841,14 @@ function enhanceMobilePlayer() {
     function renameSearchTitle() {
         if (!document.body.classList.contains("mobile-view")) return;
         const title = document.querySelector(".search-title");
-        if (title) title.textContent = "搜索";
+        if (title) title.textContent = "找一首歌";
         const barTitle = document.getElementById("mobileToolbarTitle");
         if (barTitle) {
-            barTitle.textContent = "正在播放";
+            barTitle.textContent = "Solara";
             if (window.MutationObserver && !barTitle.__pinned) {
                 barTitle.__pinned = true;
                 new MutationObserver(() => {
-                    if (barTitle.textContent !== "正在播放") barTitle.textContent = "正在播放";
+                    if (barTitle.textContent !== "Solara") barTitle.textContent = "Solara";
                 }).observe(barTitle, { childList: true, characterData: true, subtree: true });
             }
         }
