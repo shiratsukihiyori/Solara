@@ -868,32 +868,42 @@ function biliSignedQuery(params: Record<string, string | number>, mixinKey: stri
 }
 
 async function bilibiliSearch(q: string, page: number, count: number): Promise<any[]> {
-  const mixinKey = await bilibiliMixinKey();
-  const query = biliSignedQuery({
-    search_type: "video", keyword: q, page: Math.max(1, page), page_size: count,
-    order: "totalrank", platform: "pc", web_location: "1430654",
-  }, mixinKey);
-  const payload = await biliApi(`https://api.bilibili.com/x/web-interface/wbi/search/type?${query}`, "https://search.bilibili.com/", 10000, true);
-  if (payload?.code !== 0) throw new Error(`bilibili search ${payload?.code}: ${payload?.message || "unknown"}`);
-  const list: any[] = Array.isArray(payload?.data?.result) ? payload.data.result : [];
-  return list.map((video: any) => {
-    const title = decodeEntities(String(video?.title || "").replace(/<[^>]+>/g, ""));
-    const author = decodeEntities(String(video?.author || "").replace(/<[^>]+>/g, ""));
-    let pic = String(video?.pic || "").trim();
-    if (pic.startsWith("//")) pic = `https:${pic}`;
-    else if (pic.startsWith("http://")) pic = `https://${pic.slice(7)}`;
-    return {
-      id: String(video?.bvid || ""),
-      name: title,
-      artist: author ? [author] : ["哔哩哔哩"],
-      album: decodeEntities(String(video?.typename || "")),
-      duration: String(video?.duration || ""),
-      pic_id: pic,
-      url_id: String(video?.bvid || ""),
-      lyric_id: String(video?.bvid || ""),
-      source: "bilibili",
-    };
-  }).filter((song: any) => /^BV[0-9A-Za-z]{10}$/.test(song.id) && song.name);
+  let songs: any[] = [];
+  // 实测生产上游偶尔返回 code=0 但结果为空；换匿名指纹并重签一次，避免把瞬时空页当成无歌曲。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      biliCookieCache.expires = 0;
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    const mixinKey = await bilibiliMixinKey();
+    const query = biliSignedQuery({
+      search_type: "video", keyword: q, page: Math.max(1, page), page_size: count,
+      order: "totalrank", platform: "pc", web_location: "1430654",
+    }, mixinKey);
+    const payload = await biliApi(`https://api.bilibili.com/x/web-interface/wbi/search/type?${query}`, "https://search.bilibili.com/", 10000, true);
+    if (payload?.code !== 0) throw new Error(`bilibili search ${payload?.code}: ${payload?.message || "unknown"}`);
+    const list: any[] = Array.isArray(payload?.data?.result) ? payload.data.result : [];
+    songs = list.map((video: any) => {
+      const title = decodeEntities(String(video?.title || "").replace(/<[^>]+>/g, ""));
+      const author = decodeEntities(String(video?.author || "").replace(/<[^>]+>/g, ""));
+      let pic = String(video?.pic || "").trim();
+      if (pic.startsWith("//")) pic = `https:${pic}`;
+      else if (pic.startsWith("http://")) pic = `https://${pic.slice(7)}`;
+      return {
+        id: String(video?.bvid || ""),
+        name: title,
+        artist: author ? [author] : ["哔哩哔哩"],
+        album: decodeEntities(String(video?.typename || "")),
+        duration: String(video?.duration || ""),
+        pic_id: pic,
+        url_id: String(video?.bvid || ""),
+        lyric_id: String(video?.bvid || ""),
+        source: "bilibili",
+      };
+    }).filter((song: any) => /^BV[0-9A-Za-z]{10}$/.test(song.id) && song.name);
+    if (songs.length) return songs;
+  }
+  return songs;
 }
 
 type BiliMediaCandidate = { url: string; kind: "audio" | "video"; timeoutMs: number };
