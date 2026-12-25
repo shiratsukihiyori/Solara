@@ -1262,8 +1262,8 @@ const API = {
     },
 
     search: async (keyword, source = "netease", count = 20, page = 1) => {
-        // 酷我 / Spotify 走同源适配层
-        if (source === "kuwo" || source === "youtube") {
+        // 酷我 / 哔哩哔哩 / YouTube Music 走同源适配层
+        if (source === "kuwo" || source === "youtube" || source === "bilibili") {
             // YouTube 搜索接口没有续页：加载更多时用「关键词 + 上一条的歌手」再搜一次，去重后追加
             let effectiveKeyword = keyword;
             if (source === "youtube" && page > 1 && API._ytLastArtist) {
@@ -1292,6 +1292,7 @@ const API = {
                 name: song.name,
                 artist: song.artist,
                 album: song.album,
+                duration: song.duration || "",
                 pic_id: song.pic_id,
                 url_id: song.url_id,
                 lyric_id: song.lyric_id,
@@ -1380,7 +1381,7 @@ const API = {
 
     getSongUrl: (song, quality = "320") => {
         const src = song.source || "netease";
-        if (src === "kuwo" || src === "youtube") {
+        if (src === "kuwo" || src === "youtube" || src === "bilibili") {
             return `/api/music?type=url&source=${src}&id=${encodeURIComponent(song.url_id || song.id)}&br=${quality}`;
         }
         const signature = API.generateSignature();
@@ -1389,7 +1390,7 @@ const API = {
 
     getLyric: (song) => {
         const src = song.source || "netease";
-        if (src === "kuwo" || src === "youtube") {
+        if (src === "kuwo" || src === "youtube" || src === "bilibili") {
             return `/api/music?type=lyric&source=${src}&id=${encodeURIComponent(song.lyric_id || song.id)}`;
         }
         const signature = API.generateSignature();
@@ -1398,7 +1399,7 @@ const API = {
 
     getPicUrl: (song) => {
         const src = song.source || "netease";
-        if (src === "kuwo" || src === "youtube") {
+        if (src === "kuwo" || src === "youtube" || src === "bilibili") {
             return `/api/music?type=pic&source=${src}&id=${encodeURIComponent(song.pic_id || song.id)}`;
         }
         const signature = API.generateSignature();
@@ -4471,7 +4472,7 @@ function updateCurrentSongInfo(song, options = {}) {
                 if (!data || !data.url) {
                     dom.albumCover.classList.remove("loading");
                     // 酷我 / Spotify 无封面时静默回退到占位图，不报错
-                    if (song.source === "kuwo" || song.source === "youtube") return;
+                    if (song.source === "kuwo" || song.source === "youtube" || song.source === "bilibili") return;
                     throw new Error("封面地址缺失");
                 }
 
@@ -4731,10 +4732,10 @@ function createSearchResultItem(song, index) {
 
     const meta = document.createElement("div");
     meta.className = "search-result-meta";
-    if (song.source === "youtube") {
+    if (song.source === "youtube" || song.source === "bilibili") {
         const srcBadge = document.createElement("span");
         srcBadge.className = "search-result-source";
-        srcBadge.textContent = "YT";
+        srcBadge.textContent = song.source === "youtube" ? "YT" : "BILI";
         meta.appendChild(srcBadge);
     }
     if (song.duration) {

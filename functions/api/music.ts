@@ -602,6 +602,240 @@ function findContinuationToken(node: any, depth = 0): string {
   return "";
 }
 
+// ---------- 哔哩哔哩 ----------
+// B 站搜索走 WBI 签名；播放优先取 DASH 纯音频，并保留当前端可直连的渐进 MP4 兜底。
+// 只请求公开只读接口，不执行页面脚本，也不需要用户登录。
+const BILI_MIXIN_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
+
+function md5Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const total = (bytes.length + 72) & ~63;
+  const padded = new Uint8Array(total);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  const bitLength = bytes.length * 8;
+  view.setUint32(total - 8, bitLength >>> 0, true);
+  view.setUint32(total - 4, Math.floor(bitLength / 0x100000000), true);
+  const shifts = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const constants = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) constants[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const words = new Uint32Array(16);
+  for (let base = 0; base < total; base += 64) {
+    for (let i = 0; i < 16; i++) words[i] = view.getUint32(base + i * 4, true);
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f: number, g: number;
+      if (i < 16) { f = (b & c) | (~b & d); g = i; }
+      else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+      else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+      const sum = (a + f + constants[i] + words[g]) >>> 0;
+      const rotated = ((sum << shifts[i]) | (sum >>> (32 - shifts[i]))) >>> 0;
+      a = d; d = c; c = b; b = (b + rotated) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0; b0 = (b0 + b) >>> 0; c0 = (c0 + c) >>> 0; d0 = (d0 + d) >>> 0;
+  }
+  return [a0, b0, c0, d0]
+    .flatMap((value) => [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, (value >>> 24) & 255])
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function biliHeaders(referer: string, cookie = ""): Record<string, string> {
+  const headers: Record<string, string> = {
+    "User-Agent": BROWSER_UA,
+    "Referer": referer,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+  };
+  if (cookie) headers.Cookie = cookie;
+  return headers;
+}
+
+async function biliApi(url: string, referer: string, timeoutMs: number, withCookie = false): Promise<any> {
+  const cookie = withCookie ? await biliFingerprint() : "";
+  const res = await fetchWithTimeout(url, { headers: biliHeaders(referer, cookie) }, timeoutMs);
+  if (!res.ok) throw new Error(`bilibili http ${res.status}`);
+  const raw = await res.text();
+  try { return JSON.parse(raw); } catch { throw new Error(`bilibili invalid response (${res.status})`); }
+}
+
+let biliCookieCache: { value: string; expires: number } = { value: "", expires: 0 };
+async function biliFingerprint(): Promise<string> {
+  if (Date.now() < biliCookieCache.expires) return biliCookieCache.value;
+  let value = "";
+  try {
+    const payload = await biliApi("https://api.bilibili.com/x/frontend/finger/spi", "https://search.bilibili.com/", 5000);
+    const b3 = String(payload?.data?.b_3 || "");
+    const b4 = String(payload?.data?.b_4 || "");
+    if (b3) value = `buvid3=${b3}; buvid4=${b4}; b_nut=${Math.floor(Date.now() / 1000)}`;
+  } catch (error) { console.warn("[bilibili fingerprint]", String(error)); }
+  biliCookieCache = { value, expires: Date.now() + (value ? 300000 : 30000) };
+  return value;
+}
+
+let biliWbiCache: { mixinKey: string; expires: number } = { mixinKey: "", expires: 0 };
+async function bilibiliMixinKey(): Promise<string> {
+  if (biliWbiCache.mixinKey && Date.now() < biliWbiCache.expires) return biliWbiCache.mixinKey;
+  const payload = await biliApi("https://api.bilibili.com/x/web-interface/nav", "https://search.bilibili.com/", 8000);
+  const img = String(payload?.data?.wbi_img?.img_url || "");
+  const sub = String(payload?.data?.wbi_img?.sub_url || "");
+  const imgKey = img.split("/").pop()?.split(".")[0] || "";
+  const subKey = sub.split("/").pop()?.split(".")[0] || "";
+  if (imgKey.length < 32 || subKey.length < 32) throw new Error(`bilibili wbi keys unavailable (${payload?.code})`);
+  const raw = imgKey + subKey;
+  const mixinKey = BILI_MIXIN_TAB.map((index) => raw[index] || "").join("").slice(0, 32);
+  biliWbiCache = { mixinKey, expires: Date.now() + 600000 };
+  return mixinKey;
+}
+
+function biliSignedQuery(params: Record<string, string | number>, mixinKey: string): string {
+  const signed: Record<string, string> = {};
+  for (const key of Object.keys(params)) signed[key] = String(params[key]).replace(/[!\'()*]/g, "");
+  signed.wts = String(Math.floor(Date.now() / 1000));
+  const query = Object.keys(signed).sort()
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(signed[key])}`).join("&");
+  return `${query}&w_rid=${md5Hex(query + mixinKey)}`;
+}
+
+async function bilibiliSearch(q: string, page: number, count: number): Promise<any[]> {
+  const mixinKey = await bilibiliMixinKey();
+  const query = biliSignedQuery({
+    search_type: "video", keyword: q, page: Math.max(1, page), page_size: count,
+    order: "totalrank", platform: "pc", web_location: "1430654",
+  }, mixinKey);
+  const payload = await biliApi(`https://api.bilibili.com/x/web-interface/wbi/search/type?${query}`, "https://search.bilibili.com/", 10000, true);
+  if (payload?.code !== 0) throw new Error(`bilibili search ${payload?.code}: ${payload?.message || "unknown"}`);
+  const list: any[] = Array.isArray(payload?.data?.result) ? payload.data.result : [];
+  return list.map((video: any) => {
+    const title = decodeEntities(String(video?.title || "").replace(/<[^>]+>/g, ""));
+    const author = decodeEntities(String(video?.author || "").replace(/<[^>]+>/g, ""));
+    let pic = String(video?.pic || "").trim();
+    if (pic.startsWith("//")) pic = `https:${pic}`;
+    else if (pic.startsWith("http://")) pic = `https://${pic.slice(7)}`;
+    return {
+      id: String(video?.bvid || ""),
+      name: title,
+      artist: author ? [author] : ["哔哩哔哩"],
+      album: decodeEntities(String(video?.typename || "")),
+      duration: String(video?.duration || ""),
+      pic_id: pic,
+      url_id: String(video?.bvid || ""),
+      lyric_id: String(video?.bvid || ""),
+      source: "bilibili",
+    };
+  }).filter((song: any) => /^BV[0-9A-Za-z]{10}$/.test(song.id) && song.name);
+}
+
+type BiliMediaCandidate = { url: string; kind: "audio" | "video"; timeoutMs: number };
+const biliMediaCache = new Map<string, { items: BiliMediaCandidate[]; expires: number }>();
+
+function biliUrlList(data: any, kind: "audio" | "video"): string[] {
+  const urls: string[] = [];
+  const add = (value: unknown) => {
+    let candidate = String(value || "").trim();
+    if (candidate.startsWith("//")) candidate = `https:${candidate}`;
+    if (/^https:\/\//i.test(candidate) && !urls.includes(candidate)) urls.push(candidate);
+  };
+  if (kind === "audio") {
+    const tracks = Array.isArray(data?.dash?.audio) ? data.dash.audio.slice() : [];
+    tracks.sort((a: any, b: any) => (Number(b?.bandwidth) || 0) - (Number(a?.bandwidth) || 0));
+    for (const track of tracks) {
+      add(track?.baseUrl); add(track?.base_url);
+      for (const url of [...(track?.backupUrl || []), ...(track?.backup_url || [])]) add(url);
+    }
+  } else {
+    const parts = Array.isArray(data?.durl) ? data.durl : [];
+    // 渐进式 MP4 分段必须顺序拼接，不能把第一段伪装成完整歌曲。
+    if (parts.length === 1) {
+      add(parts[0]?.url);
+      for (const url of [...(parts[0]?.backup_url || []), ...(parts[0]?.backupUrl || [])]) add(url);
+    }
+  }
+  return urls;
+}
+
+async function bilibiliMedia(id: string, refresh = false): Promise<BiliMediaCandidate[]> {
+  const bvid = String(id || "").trim();
+  if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new Error("invalid bilibili video id");
+  const cached = biliMediaCache.get(bvid);
+  if (!refresh && cached && Date.now() < cached.expires) return cached.items;
+  const referer = "https://www.bilibili.com/";
+  const view = await biliApi(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, referer, 10000, true);
+  const cid = Number(view?.data?.cid || view?.data?.pages?.[0]?.cid || 0);
+  if (view?.code !== 0 || !Number.isFinite(cid) || cid <= 0) throw new Error(`bilibili video ${view?.code}: ${view?.message || "missing cid"}`);
+  const base = `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}`;
+  const [dashPayload, mp4Payload] = await Promise.all([
+    biliApi(`${base}&fnval=16&fnver=0&qn=80&fourk=1&platform=pc`, referer, 10000, true).catch(() => null),
+    biliApi(`${base}&fnval=0&fnver=0&qn=16&fourk=0&platform=pc`, referer, 10000, true).catch(() => null),
+  ]);
+  const audio = biliUrlList(dashPayload?.code === 0 ? dashPayload?.data : null, "audio");
+  const video = biliUrlList(mp4Payload?.code === 0 ? mp4Payload?.data : null, "video");
+  const standardPort = (url: string) => { try { return new URL(url).port === ""; } catch { return false; } };
+  const candidates: BiliMediaCandidate[] = [];
+  const seen = new Set<string>();
+  const append = (urls: string[], kind: "audio" | "video") => {
+    for (const url of urls) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      candidates.push({ url, kind, timeoutMs: standardPort(url) ? (kind === "audio" ? 5000 : 8000) : 3500 });
+    }
+  };
+  // 已验证：标准 CDN 的渐进 MP4 在补上 B 站 Referer 后支持 Range；先试它，避免非标音频节点拖慢首播。
+  append(video.filter(standardPort), "video");
+  append(audio.filter(standardPort).slice(0, 2), "audio");
+  append(video.filter((url) => !standardPort(url)).slice(0, 2), "video");
+  append(audio.filter((url) => !standardPort(url)).slice(0, 2), "audio");
+  if (!candidates.length) throw new Error("bilibili media unavailable");
+  biliMediaCache.set(bvid, { items: candidates, expires: Date.now() + 600000 });
+  return candidates;
+}
+
+async function biliStreamProxy(target: string, request: Request, timeoutMs: number): Promise<Response | null> {
+  const headers: Record<string, string> = {
+    "User-Agent": BROWSER_UA,
+    "Referer": "https://www.bilibili.com/",
+    "Origin": "https://www.bilibili.com",
+  };
+  const range = request.headers.get("Range");
+  if (range) headers.Range = range;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let upstream: Response;
+  try {
+    upstream = await fetch(target, { headers, redirect: "follow", signal: controller.signal });
+  } catch {
+    return null;
+  } finally { clearTimeout(timer); }
+  const mime = (upstream.headers.get("content-type") || "").toLowerCase();
+  if ((upstream.status !== 200 && upstream.status !== 206) || mime.includes("text/html")) {
+    try { await upstream.body?.cancel(); } catch {}
+    return null;
+  }
+  const out = new Headers();
+  for (const key of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
+    const value = upstream.headers.get(key);
+    if (value) out.set(key, value);
+  }
+  if (!out.has("content-type")) out.set("content-type", "audio/mp4");
+  if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
+  out.set("Access-Control-Allow-Origin", "*");
+  out.set("Cache-Control", "public, max-age=3600");
+  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
+}
+
 // ---------- 音频流中转（支持 Range 拖动） ----------
 async function streamProxy(target: string, request: Request): Promise<Response> {
   const headers: Record<string, string> = { "User-Agent": BROWSER_UA };
@@ -796,7 +1030,10 @@ if (type === "img") {
       const pic = url.searchParams.get("u") || "";
       if (!/^https?:\/\//i.test(pic)) return jsonResponse({ error: "bad img" }, 400);
       let referer = "https://www.kuwo.cn/";
-      try { referer = new URL(pic).origin + "/"; } catch {}
+      try {
+        const host = new URL(pic).hostname;
+        referer = /(^|\.)hdslb\.com$/i.test(host) ? "https://www.bilibili.com/" : new URL(pic).origin + "/";
+      } catch {}
       const res = await fetch(pic, {
         headers: { "User-Agent": BROWSER_UA, Referer: referer },
       });
@@ -807,7 +1044,7 @@ if (type === "img") {
       return new Response(res.body, { status: res.status, headers });
     }
 
-    if (source !== "kuwo" && source !== "youtube") {
+    if (source !== "kuwo" && source !== "youtube" && source !== "bilibili") {
       return jsonResponse({ error: "unsupported source" }, 400);
     }
 
@@ -816,6 +1053,9 @@ if (type === "img") {
       if (!q.trim()) return jsonResponse({ error: "missing q" }, 400);
       if (source === "kuwo") {
         return jsonResponse(await kuwoSearch(q, page, count));
+      }
+      if (source === "bilibili") {
+        return jsonResponse(await bilibiliSearch(q, page, count));
       }
       const continuation = url.searchParams.get("continuation") || "";
       const yt = await youtubeSearch(q, count, continuation || undefined);
@@ -827,6 +1067,11 @@ if (type === "img") {
       if (source === "kuwo") {
         return jsonResponse({
           url: `/api/music?type=stream&source=kuwo&id=${encodeURIComponent(id)}&br=${br}`,
+        });
+      }
+      if (source === "bilibili") {
+        return jsonResponse({
+          url: `/api/music?type=stream&source=bilibili&id=${encodeURIComponent(id)}&br=${encodeURIComponent(br)}`,
         });
       }
       // YouTube Music：默认整首走官方 IFrame；fallback=1 时返回服务器兜底线路
@@ -841,6 +1086,20 @@ if (type === "img") {
 
     if (type === "stream") {
       if (!id) return jsonResponse({ error: "missing id" }, 400);
+      if (source === "bilibili") {
+        try {
+          const candidates = await bilibiliMedia(id);
+          for (const candidate of candidates) {
+            const resp = await biliStreamProxy(candidate.url, request, candidate.timeoutMs);
+            if (resp) return resp;
+          }
+          biliMediaCache.delete(id);
+          return jsonResponse({ error: "bilibili_stream_unavailable", detail: "all CDN routes unavailable" }, 502);
+        } catch (error: any) {
+          biliMediaCache.delete(id);
+          return jsonResponse({ error: "bilibili_stream_unavailable", detail: String(error?.message || error) }, 502);
+        }
+      }
       if (source === "youtube") {
         // ① Worker 自己取票（VISIONOS 客户端 + visitorData），失败自动重试一次
         let lastBotCheck = false;
@@ -901,6 +1160,10 @@ if (type === "img") {
         if (!pic) return jsonResponse({ url: "" });
         return jsonResponse({ url: `/api/music?type=img&u=${encodeURIComponent(pic)}` });
       }
+      if (source === "bilibili") {
+        if (!/^https?:\/\//i.test(id)) return jsonResponse({ url: "" });
+        return jsonResponse({ url: `/api/music?type=img&u=${encodeURIComponent(id)}` });
+      }
       // youtube：缩略图走同源代理（i.ytimg.com 无 CORS 头，直连会裂图）
       if (/^https?:\/\//i.test(id)) {
         return jsonResponse({ url: `/api/music?type=img&u=${encodeURIComponent(id)}` });
@@ -915,7 +1178,10 @@ if (type === "img") {
       const pic = url.searchParams.get("u") || "";
       if (!/^https?:\/\//i.test(pic)) return jsonResponse({ error: "bad img" }, 400);
       let referer = "https://www.kuwo.cn/";
-      try { referer = new URL(pic).origin + "/"; } catch {}
+      try {
+        const host = new URL(pic).hostname;
+        referer = /(^|\.)hdslb\.com$/i.test(host) ? "https://www.bilibili.com/" : new URL(pic).origin + "/";
+      } catch {}
       const res = await fetch(pic, {
         headers: { "User-Agent": BROWSER_UA, Referer: referer },
       });
