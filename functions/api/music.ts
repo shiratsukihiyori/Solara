@@ -664,12 +664,169 @@ function biliHeaders(referer: string, cookie = ""): Record<string, string> {
   return headers;
 }
 
+// 部分边缘节点直连 B 站控制接口会被风控返回 412。Cloudflare 原始 TCP/TLS 套接字
+// 允许自行构造 HTTP 请求，不携带运行时自动添加的边缘请求头。仅在 Workers 中使用；
+// Node 回归网关没有该运行时模块，继续走标准 fetch。
+const BILI_RAW_RESPONSE_LIMIT = 2 * 1024 * 1024;
+let biliSocketModule: Promise<any> | null = null;
+function loadBiliSockets(): Promise<any> {
+  if (!biliSocketModule) {
+    biliSocketModule = import("cloudflare:sockets").catch(() => null);
+  }
+  return biliSocketModule;
+}
+
+function biliAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let text = "";
+  for (let index = start; index < end; index++) text += String.fromCharCode(bytes[index]);
+  return text;
+}
+
+function biliJoinBytes(parts: Uint8Array[], size: number): Uint8Array {
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) { joined.set(part, offset); offset += part.byteLength; }
+  return joined;
+}
+
+function biliDecodeChunked(raw: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  let size = 0;
+  while (offset < raw.byteLength) {
+    let lineEnd = -1;
+    for (let index = offset; index + 1 < raw.byteLength; index++) {
+      if (raw[index] === 13 && raw[index + 1] === 10) { lineEnd = index; break; }
+    }
+    if (lineEnd < 0) throw new Error("bilibili truncated chunk header");
+    const header = biliAscii(raw, offset, lineEnd).split(";", 1)[0].trim();
+    if (!/^[0-9a-fA-F]+$/.test(header)) throw new Error("bilibili invalid chunk size");
+    const length = parseInt(header, 16);
+    offset = lineEnd + 2;
+    if (!Number.isSafeInteger(length) || length < 0 || length > BILI_RAW_RESPONSE_LIMIT) {
+      throw new Error("bilibili invalid chunk length");
+    }
+    if (length === 0) break;
+    if (offset + length + 2 > raw.byteLength) throw new Error("bilibili truncated chunk body");
+    parts.push(raw.subarray(offset, offset + length));
+    size += length;
+    offset += length;
+    if (raw[offset] !== 13 || raw[offset + 1] !== 10) throw new Error("bilibili invalid chunk terminator");
+    offset += 2;
+  }
+  return biliJoinBytes(parts, size);
+}
+
+async function biliParseRawResponse(raw: Uint8Array): Promise<{ status: number; text: string }> {
+  let headerEnd = -1;
+  for (let index = 0; index + 3 < raw.byteLength; index++) {
+    if (raw[index] === 13 && raw[index + 1] === 10 && raw[index + 2] === 13 && raw[index + 3] === 10) {
+      headerEnd = index; break;
+    }
+  }
+  if (headerEnd < 0) throw new Error("bilibili incomplete raw HTTP response");
+  const lines = biliAscii(raw, 0, headerEnd).split("\r\n");
+  const statusLine = lines.shift()?.match(/^HTTP\/1\.[01]\s+(\d{3})(?:\s|$)/);
+  if (!statusLine) throw new Error("bilibili invalid raw HTTP status");
+  const headers: Record<string, string> = {};
+  for (const line of lines) {
+    const separator = line.indexOf(":");
+    if (separator <= 0) continue;
+    const name = line.slice(0, separator).trim().toLowerCase();
+    const value = line.slice(separator + 1).trim();
+    headers[name] = headers[name] ? `${headers[name]}, ${value}` : value;
+  }
+  let body: Uint8Array = raw.subarray(headerEnd + 4);
+  if ((headers["transfer-encoding"] || "").toLowerCase().includes("chunked")) {
+    body = biliDecodeChunked(body);
+  } else if (headers["content-length"]) {
+    const length = Number(headers["content-length"]);
+    if (!Number.isSafeInteger(length) || length < 0 || length > BILI_RAW_RESPONSE_LIMIT) {
+      throw new Error("bilibili invalid response length");
+    }
+    if (body.byteLength < length) throw new Error("bilibili truncated response body");
+    body = body.subarray(0, length);
+  }
+  const encoding = (headers["content-encoding"] || "").trim().toLowerCase();
+  if (encoding === "gzip" || encoding === "x-gzip") {
+    const decoded = new Response(new Response(body).body!.pipeThrough(new DecompressionStream("gzip")));
+    body = new Uint8Array(await decoded.arrayBuffer());
+  } else if (encoding && encoding !== "identity") {
+    throw new Error(`bilibili unsupported content encoding: ${encoding}`);
+  }
+  return { status: Number(statusLine[1]), text: new TextDecoder("utf-8").decode(body) };
+}
+
+async function biliRawHttpsText(connect: Function, url: string, headers: Record<string, string>, timeoutMs: number): Promise<{ status: number; text: string }> {
+  const target = new URL(url);
+  if (target.protocol !== "https:" || (target.port && target.port !== "443") || target.username || target.password) {
+    throw new Error("bilibili raw HTTPS requires a plain https URL on port 443");
+  }
+  const socket = connect({ hostname: target.hostname, port: 443 }, { secureTransport: "on" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const requestLines = [
+    `GET ${target.pathname}${target.search} HTTP/1.1`,
+    `Host: ${target.hostname}`,
+    "Connection: close",
+    "Accept-Encoding: identity",
+  ];
+  const reserved = new Set(["host", "connection", "accept-encoding", "content-length", "transfer-encoding"]);
+  for (const [key, value] of Object.entries(headers)) {
+    if (reserved.has(key.toLowerCase())) continue;
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(key) || /[\r\n\0]/.test(value)) {
+      throw new Error("bilibili invalid raw request header");
+    }
+    requestLines.push(`${key}: ${value}`);
+  }
+  const request = new TextEncoder().encode(requestLines.join("\r\n") + "\r\n\r\n");
+  const work = (async () => {
+    await socket.opened;
+    const writer = socket.writable.getWriter();
+    try { await writer.write(request); } finally { writer.releaseLock(); }
+    const reader = socket.readable.getReader();
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const part = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
+        total += part.byteLength;
+        if (total > BILI_RAW_RESPONSE_LIMIT) throw new Error("bilibili raw response too large");
+        parts.push(part);
+      }
+    } finally { reader.releaseLock(); }
+    return biliParseRawResponse(biliJoinBytes(parts, total));
+  })();
+  work.catch(() => {});
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`bilibili raw timeout after ${timeoutMs}ms`)), timeoutMs);
+  });
+  try { return await Promise.race([work, timeout]); }
+  finally {
+    clearTimeout(timer);
+    try { await socket.close(); } catch {}
+  }
+}
+
 async function biliApi(url: string, referer: string, timeoutMs: number, withCookie = false): Promise<any> {
   const cookie = withCookie ? await biliFingerprint() : "";
-  const res = await fetchWithTimeout(url, { headers: biliHeaders(referer, cookie) }, timeoutMs);
-  if (!res.ok) throw new Error(`bilibili http ${res.status}`);
-  const raw = await res.text();
-  try { return JSON.parse(raw); } catch { throw new Error(`bilibili invalid response (${res.status})`); }
+  const headers = biliHeaders(referer, cookie);
+  const sockets = await loadBiliSockets();
+  let status = 0;
+  let raw = "";
+  if (sockets && typeof sockets.connect === "function") {
+    const result = await biliRawHttpsText(sockets.connect, url, headers, timeoutMs);
+    status = result.status; raw = result.text;
+  } else {
+    const res = await fetchWithTimeout(url, { headers }, timeoutMs);
+    status = res.status;
+    if (!res.ok) throw new Error(`bilibili http ${status}`);
+    raw = await res.text();
+  }
+  if (status < 200 || status >= 300) throw new Error(`bilibili http ${status}`);
+  try { return JSON.parse(raw); } catch { throw new Error(`bilibili invalid response (${status})`); }
 }
 
 let biliCookieCache: { value: string; expires: number } = { value: "", expires: 0 };
